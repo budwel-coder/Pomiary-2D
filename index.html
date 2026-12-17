@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#263746">
+<title>BUD-WEL Pomiary 2D — prototyp</title>
+<style>
+:root{font-family:Arial,sans-serif;color:#202a33;background:#f3f5f7}
+*{box-sizing:border-box}body{margin:0}header{background:#263746;color:white;padding:14px 16px}
+h1{font-size:20px;margin:0 0 4px}header small{opacity:.8}
+main{max-width:1100px;margin:auto;padding:12px;display:grid;gap:12px}
+.panel{background:white;border:1px solid #d7dde2;border-radius:12px;padding:12px}
+.toolbar{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+button{border:1px solid #aeb8c1;background:#fff;border-radius:9px;padding:11px 13px;font-size:15px}
+button.primary{background:#263746;color:white;border-color:#263746}
+button:disabled{opacity:.45}
+input{width:100%;padding:10px;border:1px solid #c5cdd4;border-radius:8px;font-size:16px}
+label{font-size:13px;color:#52606b;display:block;margin:8px 0 4px}
+.canvaswrap{height:55vh;min-height:320px;max-height:650px;border:1px solid #cbd3da;border-radius:9px;overflow:hidden;background:#fff;touch-action:none}
+svg{width:100%;height:100%;display:block;touch-action:none}
+.gridline{stroke:#e9edf0;stroke-width:1}
+.wall{stroke:#263746;stroke-width:4;fill:none;stroke-linejoin:round;stroke-linecap:round}
+.preview{stroke:#2780c4;stroke-width:3;stroke-dasharray:7 5;fill:none}
+.point{fill:#2780c4;stroke:white;stroke-width:2}
+.muted{color:#66737d;font-size:13px;line-height:1.45}
+.stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.stat{background:#f3f6f8;padding:10px;border-radius:8px}
+.stat b{display:block;font-size:18px;margin-top:3px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+#rooms{display:grid;gap:8px}.room{border:1px solid #d7dde2;border-radius:8px;padding:10px}
+.room strong{display:block;margin-bottom:4px}
+@media(min-width:800px){main{grid-template-columns: minmax(0,1.5fr) minmax(300px,1fr)}.drawing{grid-row:span 2}}
+</style>
+</head>
+<body>
+<header><h1>BUD-WEL Pomiary 2D</h1><small>Prototyp edytora rzutu kondygnacji</small></header>
+<main>
+<section class="panel drawing">
+<strong>Rysunek kondygnacji</strong>
+<p class="muted">Dotykaj obszaru roboczego, aby dodawać narożniki kolejnych ścian. Zakończ obrys przyciskiem „Zamknij pomieszczenie”. Rysunek jest orientacyjny — wymiary wpisujesz po utworzeniu obrysu.</p>
+<div class="toolbar">
+<button class="primary" id="draw">Rysuj pomieszczenie</button>
+<button id="close" disabled>Zamknij pomieszczenie</button>
+<button id="undo">Cofnij punkt</button>
+<button id="clear">Wyczyść rzut</button>
+</div>
+<div class="canvaswrap"><svg id="board" viewBox="0 0 800 600" aria-label="Obszar rysowania">
+<defs><pattern id="grid" width="25" height="25" patternUnits="userSpaceOnUse"><path d="M25 0H0V25" fill="none" class="gridline"/></pattern></defs>
+<rect width="800" height="600" fill="url(#grid)"/>
+<g id="shapes"></g><polyline id="active" class="preview" points=""/>
+<g id="dots"></g>
+</svg></div>
+</section>
+<section class="panel">
+<strong>Wymiary i obliczenia</strong>
+<div class="row">
+<div><label for="roomname">Nazwa pomieszczenia</label><input id="roomname" value="Pomieszczenie 1"></div>
+<div><label for="height">Wysokość (m)</label><input id="height" type="number" step="0.01" value="2.60"></div>
+</div>
+<p class="muted">Po zamknięciu obrysu wpisz rzeczywiste długości boków w kolejności rysowania. Na tym etapie prototyp pokazuje geometrię szkicu; automatyczne dopasowanie przeciwległych ścian i Bluetooth zostaną dodane po zatwierdzeniu zasad pomiaru.</p>
+<div id="measureFields"></div>
+<div class="toolbar"><button class="primary" id="save">Zapisz pomieszczenie</button></div>
+<div class="stats">
+<div class="stat"><span class="muted">Powierzchnia podłogi</span><b id="area">— m²</b></div>
+<div class="stat"><span class="muted">Obwód</span><b id="perim">— mb</b></div>
+<div class="stat"><span class="muted">Ściany brutto</span><b id="walls">— m²</b></div>
+<div class="stat"><span class="muted">Sufit</span><b id="ceiling">— m²</b></div>
+</div>
+</section>
+<section class="panel">
+<strong>Pomieszczenia w projekcie</strong>
+<div id="rooms" class="muted" style="margin-top:8px">Brak zapisanych pomieszczeń.</div>
+<div class="toolbar"><button id="export">Eksportuj zestawienie CSV</button><button id="print">Drukuj / zapisz PDF</button></div>
+<p class="muted">Dane zapisują się lokalnie w tej przeglądarce. To prototyp do sprawdzenia sposobu pracy, nie jest jeszcze połączony z dalmierzem Bosch GLM 50-27 C.</p>
+</section>
+</main>
+<script>
+const svg=document.getElementById('board'), active=document.getElementById('active'), dots=document.getElementById('dots'), shapes=document.getElementById('shapes');
+let drawing=false, pts=[], current=null, rooms=[];
+const $=id=>document.getElementById(id);
+function coord(e){const p=svg.createSVGPoint();p.x=e.clientX;p.y=e.clientY;return p.matrixTransform(svg.getScreenCTM().inverse())}
+function render(){
+ active.setAttribute('points',pts.map(p=>`${p.x},${p.y}`).join(' ')+(pts.length?' ':''));
+ dots.innerHTML=pts.map(p=>`<circle class="point" cx="${p.x}" cy="${p.y}" r="6"/>`).join('');
+ $('close').disabled=pts.length<3;
+}
+$('draw').onclick=()=>{drawing=true;pts=[];render()};
+svg.addEventListener('pointerdown',e=>{if(!drawing)return; e.preventDefault();const p=coord(e);pts.push({x:Math.max(10,Math.min(790,p.x)),y:Math.max(10,Math.min(590,p.y))});render()});
+$('undo').onclick=()=>{pts.pop();render()};
+$('clear').onclick=()=>{drawing=false;pts=[];rooms=[];shapes.innerHTML='';render();renderRooms();clearFields()};
+$('close').onclick=()=>{
+ if(pts.length<3)return;
+ drawing=false;current={pts:pts.map(p=>({...p})),name:$('roomname').value,height:Number($('height').value)||2.6};
+ shapes.innerHTML+=`<polygon class="wall" points="${pts.map(p=>`${p.x},${p.y}`).join(' ')}"/>`;
+ buildFields();render();calculate();
+};
+function clearFields(){$('measureFields').innerHTML='';$('area').textContent='— m²';$('perim').textContent='— mb';$('walls').textContent='— m²';$('ceiling').textContent='— m²'}
+function buildFields(){
+ const n=current.pts.length; $('measureFields').innerHTML='<label>Rzeczywiste długości ścian (m), kolejno od pierwszego punktu</label><div class="row">'+current.pts.map((p,i)=>`<div><label>Ściana ${i+1}</label><input class="side" type="number" min="0" step="0.01" placeholder="np. 4,25"></div>`).join('')+'</div>';
+ document.querySelectorAll('.side').forEach(x=>x.addEventListener('input',calculate));
+}
+function polygonArea(a){let s=0;for(let i=0;i<a.length;i++){let j=(i+1)%a.length;s+=a[i].x*a[j].y-a[j].x*a[i].y}return Math.abs(s/2)}
+function calculate(){
+ if(!current)return;
+ const vals=[...document.querySelectorAll('.side')].map(x=>Number(x.value)||0);
+ const complete=vals.length===current.pts.length&&vals.every(v=>v>0);
+ const pxArea=polygonArea(current.pts), pxPer=current.pts.reduce((s,p,i)=>{let q=current.pts[(i+1)%current.pts.length];return s+Math.hypot(q.x-p.x,q.y-p.y)},0);
+ // Scale-based preliminary area only when all side dimensions are entered; irregular geometry requires calibrated reconstruction.
+ let scale=complete?vals.reduce((a,b)=>a+b,0)/pxPer:0;
+ let area=complete?pxArea*scale*scale:0, per=complete?vals.reduce((a,b)=>a+b,0):0, h=Number($('height').value)||0;
+ $('area').textContent=complete?area.toFixed(2)+' m²':'uzupełnij ściany';
+ $('perim').textContent=complete?per.toFixed(2)+' mb':'— mb';
+ $('walls').textContent=complete?(per*h).toFixed(2)+' m²':'— m²';
+ $('ceiling').textContent=complete?area.toFixed(2)+' m²':'— m²';
+}
+$('save').onclick=()=>{
+ if(!current){alert('Najpierw narysuj i zamknij pomieszczenie.');return}
+ const vals=[...document.querySelectorAll('.side')].map(x=>Number(x.value)||0);
+ if(vals.some(v=>v<=0)){alert('Wpisz długość każdej ściany.');return}
+ const pxArea=polygonArea(current.pts), pxPer=current.pts.reduce((s,p,i)=>{let q=current.pts[(i+1)%current.pts.length];return s+Math.hypot(q.x-p.x,q.y-p.y)},0);
+ const scale=vals.reduce((a,b)=>a+b,0)/pxPer, area=pxArea*scale*scale, per=vals.reduce((a,b)=>a+b,0),h=Number($('height').value)||0;
+ rooms.push({name:$('roomname').value||`Pomieszczenie ${rooms.length+1}`,area,per,walls:per*h,height:h, sides:vals});
+ localStorage.setItem('budwel-measure-rooms',JSON.stringify(rooms));renderRooms();
+};
+function renderRooms(){
+ $('rooms').innerHTML=rooms.length?rooms.map((r,i)=>`<div class="room"><strong>${i+1}. ${r.name}</strong>${r.area.toFixed(2)} m² podłogi · ${r.per.toFixed(2)} mb obwodu · ${r.walls.toFixed(2)} m² ścian</div>`).join(''):'Brak zapisanych pomieszczeń.';
+}
+$('export').onclick=()=>{
+ if(!rooms.length){alert('Brak zapisanych pomieszczeń.');return}
+ const rows=[['Pomieszczenie','Podłoga m2','Obwód mb','Ściany brutto m2','Wysokość m'],...rooms.map(r=>[r.name,r.area.toFixed(2),r.per.toFixed(2),r.walls.toFixed(2),r.height])];
+ const csv='\ufeff'+rows.map(r=>r.map(v=>'"'+String(v).replaceAll('"','""')+'"').join(';')).join('\n');
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));a.download='bud-wel-pomiary.csv';a.click();URL.revokeObjectURL(a.href);
+};
+$('print').onclick=()=>window.print();
+try{rooms=JSON.parse(localStorage.getItem('budwel-measure-rooms')||'[]')}catch(e){rooms=[]}renderRooms();render();
+</script>
+</body></html>
