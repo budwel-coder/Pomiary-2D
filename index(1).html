@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#263746"><title>BUD-WEL Pomiary 2D</title>
+<style>
+:root{font-family:system-ui,-apple-system,Arial,sans-serif;color:#202a33;background:#f2f4f6}*{box-sizing:border-box}body{margin:0}header{background:#263746;color:#fff;padding:13px 16px}h1{font-size:19px;margin:0}header small{opacity:.8}main{max-width:1200px;margin:auto;padding:12px;display:grid;gap:12px}.panel{background:#fff;border:1px solid #d9dfe4;border-radius:12px;padding:12px}.toolbar{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}button{border:1px solid #bac3cb;border-radius:9px;background:#fff;padding:11px 13px;font-size:15px;color:#263746}button.primary{background:#263746;color:white;border-color:#263746}button:disabled{opacity:.4}.muted{font-size:13px;line-height:1.45;color:#64717b}.canvaswrap{height:56vh;min-height:340px;max-height:700px;border:1px solid #cbd3da;border-radius:9px;overflow:hidden;background:#fff;touch-action:none}svg{width:100%;height:100%;display:block;touch-action:none}.grid{fill:url(#grid)}.raw{fill:none;stroke:#e08a24;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}.clean{fill:none;stroke:#263746;stroke-width:4;stroke-linecap:round;stroke-linejoin:round}.dim{font-size:13px;fill:#1472ad}.fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.fields label{font-size:12px;color:#64717b}.fields input,input{width:100%;padding:10px;border:1px solid #c5cdd4;border-radius:8px;font-size:16px}.stats{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-top:12px}.stat{background:#f2f5f7;border-radius:8px;padding:10px}.stat b{display:block;font-size:18px;margin-top:3px}.room{padding:9px;border:1px solid #d9dfe4;border-radius:8px;margin-top:7px}.good{color:#18794e}.warn{color:#9a5a00}@media(min-width:850px){main{grid-template-columns:1.5fr 1fr}.drawing{grid-row:span 2}}
+</style></head>
+<body>
+<header><h1>BUD-WEL Pomiary 2D</h1><small>Rysowanie odręczne · korekta geometrii · pomiary kondygnacji</small></header>
+<main>
+<section class="panel drawing">
+<strong>Rysunek kondygnacji</strong>
+<p class="muted">Wybierz „Rysuj”, a następnie narysuj obrys jednym ciągłym ruchem Apple Pencil lub palcem. Linia będzie widoczna podczas rysowania. Po puszczeniu rysika program zaproponuje korektę prostych ścian i narożników.</p>
+<div class="toolbar"><button class="primary" id="draw">Rysuj obrys</button><button id="correct" disabled>Proponuj wyprostowanie</button><button id="accept" class="primary" disabled>Zatwierdź korektę</button><button id="reject" disabled>Odrzuć korektę</button><button id="undo">Cofnij</button><button id="clear">Wyczyść</button></div>
+<div class="canvaswrap"><svg id="board" viewBox="0 0 900 650" aria-label="Obszar rysowania rzutu">
+<defs><pattern id="grid" width="25" height="25" patternUnits="userSpaceOnUse"><path d="M25 0H0V25" fill="none" stroke="#e9edf0" stroke-width="1"/></pattern></defs>
+<rect width="900" height="650" fill="url(#grid)"/><g id="saved"></g><path id="live" class="raw"/><path id="proposal" class="clean" style="stroke:#17834b;display:none"/>
+</svg></div>
+<p class="muted" id="status">Gotowy. Narysuj zamknięty obrys pomieszczenia. Rysunek jest szkicem — rzeczywiste wymiary wprowadź po korekcie.</p>
+</section>
+<section class="panel">
+<strong>Wymiary pomieszczenia</strong>
+<label class="muted" for="roomname">Nazwa</label><input id="roomname" value="Pomieszczenie 1">
+<label class="muted" for="height">Wysokość pomieszczenia (m)</label><input id="height" type="number" step=".01" value="2.60">
+<div id="sideFields" class="fields" style="margin-top:8px"></div>
+<div class="toolbar"><button id="calc" class="primary">Przelicz powierzchnie</button><button id="saveRoom">Zapisz pomieszczenie</button></div>
+<div class="stats">
+<div class="stat">Podłoga<b id="area">— m²</b></div><div class="stat">Obwód<b id="perim">— mb</b></div>
+<div class="stat">Ściany brutto<b id="wallarea">— m²</b></div><div class="stat">Sufit<b id="ceiling">— m²</b></div>
+</div>
+<p class="muted">Obliczenia powierzchni wymagają rzeczywistych długości wszystkich boków. W tej wersji korekta automatycznie ustawia tylko kierunki bliskie poziomowi/pionowi; ściany ukośne pozostają ukośne. To wstępny prototyp — przed kosztorysem trzeba zweryfikować geometrię na rzeczywistych pomiarach.</p>
+</section>
+<section class="panel">
+<strong>Pomieszczenia w projekcie</strong><div id="rooms" class="muted">Brak zapisanych pomieszczeń.</div>
+<div class="toolbar"><button id="csv">Eksport zestawienia CSV</button><button onclick="window.print()">Drukuj / PDF</button></div>
+<p class="muted">Prototyp nie ma jeszcze połączenia Bluetooth z dalmierzem. Projekty są zapisywane lokalnie w tej przeglądarce.</p>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id),svg=$('board'),live=$('live'),proposal=$('proposal'),saved=$('saved');
+let drawing=false,raw=[],clean=[],pending=[],rooms=[],hasProposal=false;
+function pt(e){let p=svg.createSVGPoint();p.x=e.clientX;p.y=e.clientY;return p.matrixTransform(svg.getScreenCTM().inverse())}
+function path(a,close=false){return a.length?'M'+a.map(p=>p.x.toFixed(1)+' '+p.y.toFixed(1)).join(' L')+(close?' Z':''):''}
+function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y)}
+function drawRaw(){live.setAttribute('d',path(raw));}
+$('draw').onclick=()=>{drawing=true;raw=[];pending=[];hasProposal=false;proposal.style.display='none';live.style.display='';setStatus('Rysuj obrys jednym ruchem. Zakończ w pobliżu punktu początkowego.');buttons()};
+svg.addEventListener('pointerdown',e=>{if(!drawing)return;e.preventDefault();svg.setPointerCapture(e.pointerId);raw=[pt(e)];drawRaw()});
+svg.addEventListener('pointermove',e=>{if(!drawing||!raw.length)return;const p=pt(e),last=raw[raw.length-1];if(dist(p,last)>2.2){raw.push(p);drawRaw()}});
+svg.addEventListener('pointerup',e=>{if(!drawing||!raw.length)return;drawing=false;let first=raw[0],last=raw[raw.length-1];if(dist(first,last)<45)raw[raw.length-1]=first;else raw.push(first);drawRaw();$('correct').disabled=raw.length<5;setStatus('Szkic zarejestrowany. Wybierz „Proponuj wyprostowanie”.');buttons()});
+function simplify(points,eps=4){if(points.length<3)return points;let a=points[0],b=points[points.length-1],max=0,idx=0;for(let i=1;i<points.length-1;i++){let d=pointLine(points[i],a,b);if(d>max){max=d;idx=i}}if(max>eps){let l=simplify(points.slice(0,idx+1),eps),r=simplify(points.slice(idx),eps);return l.slice(0,-1).concat(r)}return[a,b]}
+function pointLine(p,a,b){let dx=b.x-a.x,dy=b.y-a.y;if(!dx&&!dy)return dist(p,a);return Math.abs(dy*p.x-dx*p.y+b.x*a.y-b.y*a.x)/Math.hypot(dx,dy)}
+function lineIntersection(p,v,q,w){let cross=v.x*w.y-v.y*w.x;if(Math.abs(cross)<1e-5)return null;let t=((q.x-p.x)*w.y-(q.y-p.y)*w.x)/cross;return{x:p.x+t*v.x,y:p.y+t*v.y}}
+function propose(){
+ let pts=simplify(raw,5);if(pts.length>1&&dist(pts[0],pts[pts.length-1])<1)pts.pop();
+ if(pts.length<3){setStatus('Nie udało się rozpoznać zamkniętego obrysu. Narysuj go ponownie.');return}
+ // snap near-horizontal/vertical edges; preserve oblique edges
+ let lines=[];
+ for(let i=0;i<pts.length;i++){let a=pts[i],b=pts[(i+1)%pts.length],dx=b.x-a.x,dy=b.y-a.y,ang=Math.atan2(dy,dx),deg=((ang*180/Math.PI)%180+180)%180;
+ let target=null;if(deg<13||deg>167)target=0;else if(deg>77&&deg<103)target=90;
+ if(target!==null){let rad=target*Math.PI/180;let v={x:Math.cos(rad),y:Math.sin(rad)},mid={x:(a.x+b.x)/2,y:(a.y+b.y)/2};let n={x:-v.y,y:v.x};let offset=mid.x*n.x+mid.y*n.y;lines.push({p:{x:n.x*offset,y:n.y*offset},v, snapped:true})}
+ else lines.push({p:a,v:{x:dx,y:dy},snapped:false});
+ }
+ pending=[];
+ for(let i=0;i<lines.length;i++){let prev=lines[(i-1+lines.length)%lines.length],cur=lines[i],inter=lineIntersection(prev.p,prev.v,cur.p,cur.v);pending.push(inter||pts[i])}
+ // avoid implausible large jumps; fallback to simplified vertices
+ if(pending.some((p,i)=>dist(p,pts[i])>70))pending=pts;
+ clean=pending;hasProposal=true;proposal.setAttribute('d',path(clean,true));proposal.style.display='';live.style.display='none';
+ $('accept').disabled=false;$('reject').disabled=false;setStatus('Zielona linia to propozycja korekty. Sprawdź ją i zatwierdź albo odrzuć.');buttons();
+}
+$('correct').onclick=propose;
+$('accept').onclick=()=>{if(!hasProposal)return;raw=clean.map(p=>({...p}));proposal.style.display='none';live.style.display='';live.setAttribute('d',path(raw,true));hasProposal=false;buildDimensions();setStatus('Korekta zatwierdzona. Wpisz rzeczywiste długości boków.');buttons()};
+$('reject').onclick=()=>{hasProposal=false;proposal.style.display='none';live.style.display='';setStatus('Korekta odrzucona. Możesz poprawić szkic lub narysować ponownie.');buttons()};
+$('undo').onclick=()=>{if(drawing){raw=[];drawing=false}else{raw=[];clean=[];hasProposal=false;live.setAttribute('d','');proposal.style.display='none';$('sideFields').innerHTML='';clearStats()}setStatus('Cofnięto bieżący szkic.');buttons()};
+$('clear').onclick=()=>{drawing=false;raw=[];clean=[];hasProposal=false;live.setAttribute('d','');proposal.style.display='none';saved.innerHTML='';rooms=[];localStorage.removeItem('bw-pomiary-rooms');$('sideFields').innerHTML='';renderRooms();clearStats();setStatus('Rzut wyczyszczony.');buttons()};
+function buttons(){$('correct').disabled=raw.length<5||drawing;$('accept').disabled=!hasProposal;$('reject').disabled=!hasProposal}
+function setStatus(s){$('status').textContent=s}
+function buildDimensions(){let n=raw.length;$('sideFields').innerHTML=raw.map((p,i)=>`<div><label>Ściana ${i+1} (m)</label><input class="side" type="number" min=".01" step=".01" placeholder="Długość"></div>`).join('');}
+function clearStats(){['area','perim','wallarea','ceiling'].forEach(id=>$(id).textContent='—')}
+function areaFromSides(){let v=[...document.querySelectorAll('.side')].map(x=>Number(x.value));if(v.length<3||v.some(x=>!x||x<=0))return null;
+ // For now scale the corrected sketch to the mean measured-to-drawn edge ratio; flag as estimate if inconsistent.
+ let lengths=raw.map((p,i)=>dist(p,raw[(i+1)%raw.length]));let ratios=v.map((x,i)=>x/lengths[i]);let scale=ratios.reduce((a,b)=>a+b,0)/ratios.length;
+ let spread=Math.max(...ratios)-Math.min(...ratios),pxArea=Math.abs(raw.reduce((s,p,i)=>{let q=raw[(i+1)%raw.length];return s+p.x*q.y-q.x*p.y},0)/2);
+ return{area:pxArea*scale*scale,per:v.reduce((a,b)=>a+b,0),spread};
+}
+$('calc').onclick=()=>{let r=areaFromSides();if(!r){setStatus('Wpisz długości wszystkich ścian.');return}let h=Number($('height').value)||0;$('area').textContent=r.area.toFixed(2)+' m²';$('perim').textContent=r.per.toFixed(2)+' mb';$('wallarea').textContent=(r.per*h).toFixed(2)+' m²';$('ceiling').textContent=r.area.toFixed(2)+' m²';setStatus(r.spread>.08?'Uwaga: pomiary wskazują niespójność skali szkicu. Sprawdź wymiary i geometrię.':'Wyniki orientacyjne wyliczone z wymiarów i skorygowanego szkicu.')};
+$('saveRoom').onclick=()=>{let r=areaFromSides();if(!r){setStatus('Najpierw narysuj, zatwierdź korektę i wpisz wszystkie długości.');return}let h=Number($('height').value)||0;rooms.push({name:$('roomname').value||'Pomieszczenie',area:r.area,per:r.per,walls:r.per*h,height:h});localStorage.setItem('bw-pomiary-rooms',JSON.stringify(rooms));renderRooms();setStatus('Pomieszczenie zapisane lokalnie.')};
+function renderRooms(){$('rooms').innerHTML=rooms.length?rooms.map((r,i)=>`<div class="room"><b>${i+1}. ${r.name}</b><br>${r.area.toFixed(2)} m² podłogi · ${r.per.toFixed(2)} mb obwodu · ${r.walls.toFixed(2)} m² ścian</div>`).join(''):'Brak zapisanych pomieszczeń.'}
+$('csv').onclick=()=>{if(!rooms.length){setStatus('Brak zapisanych pomieszczeń.');return}let data=[['Pomieszczenie','Podłoga m2','Obwód mb','Ściany brutto m2','Wysokość m'],...rooms.map(r=>[r.name,r.area.toFixed(2),r.per.toFixed(2),r.walls.toFixed(2),r.height])];let blob=new Blob(['\ufeff'+data.map(r=>r.join(';')).join('\n')],{type:'text/csv;charset=utf-8'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='bud-wel-pomiary.csv';a.click();URL.revokeObjectURL(a.href)};
+try{rooms=JSON.parse(localStorage.getItem('bw-pomiary-rooms')||'[]')}catch(e){rooms=[]}renderRooms();buttons();
+</script></body></html>
